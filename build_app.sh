@@ -82,6 +82,10 @@ plutil -replace CFBundleShortVersionString -string "$APP_VERSION" "$APP_DIR/Cont
 plutil -replace CFBundleVersion -string "$APP_BUILD" "$APP_DIR/Contents/Info.plist"
 
 if [[ "${BUNDLE_FFMPEG:-1}" == "1" ]]; then
+  # Older CI configurations call this script without installing build dependencies.
+  if [[ "${GITHUB_ACTIONS:-false}" == "true" ]] && ! command -v ffmpeg >/dev/null; then
+    HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg
+  fi
   python3 scripts/bundle_ffmpeg.py "$APP_DIR"
 fi
 
@@ -99,4 +103,7 @@ while IFS= read -r -d '' binary; do
 done < <(find "$APP_DIR/Contents/Frameworks" "$APP_DIR/Contents/Helpers" -type f -print0 2>/dev/null || true)
 codesign "${sign_args[@]}" "$APP_DIR"
 codesign --verify --deep --strict "$APP_DIR"
+if [[ "${GITHUB_ACTIONS:-false}" == "true" && "${BUNDLE_FFMPEG:-1}" == "1" ]]; then
+  python3 scripts/verify_bundle.py "$APP_DIR"
+fi
 echo "$APP_DIR"
