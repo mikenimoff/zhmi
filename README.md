@@ -10,17 +10,25 @@
 
 ### Готовая сборка
 
-Скачайте последнюю версию на странице [Releases](https://github.com/mikenimoff/zhmi/releases). Приложение предназначено для Mac с Apple Silicon и macOS 15 или новее.
+Скачайте файл `zhmi-*-macOS-arm64.dmg` на странице [Releases](https://github.com/mikenimoff/zhmi/releases/latest). Приложение предназначено для Mac с Apple Silicon и macOS 15 или новее.
 
-Перед запуском установите `ffmpeg`:
+1. Откройте DMG.
+2. Перетащите «Жми» в Applications («Программы»).
+3. Извлеките диск и запустите «Жми» из «Программ».
+
+FFmpeg, ffprobe и все их несистемные библиотеки включены в приложение. Homebrew и отдельная установка FFmpeg пользователю не нужны.
+
+Пока релиз не подписан Developer ID и не заверен Apple, macOS может блокировать первый запуск. Если приложение скачано из этого репозитория: нажмите «Готово», откройте «Системные настройки» → «Конфиденциальность и безопасность» → «Всё равно открыть» для «Жми» и подтвердите запуск. Сам по себе формат DMG не заменяет подпись и заверение Apple.
+
+### Нативное приложение
+
+Для сборки нужны Command Line Tools for Xcode, Python 3.9+ и установленный через Homebrew FFmpeg:
 
 ```bash
 brew install ffmpeg
 ```
 
-### Нативное приложение
-
-Собрать `.app`:
+Собрать `.app` со встроенным FFmpeg (потребуется интернет для загрузки соответствующих исходников библиотек):
 
 ```bash
 ./build_app.sh
@@ -31,6 +39,53 @@ brew install ffmpeg
 ```bash
 open build/Жми.app
 ```
+
+Создать DMG для распространения:
+
+```bash
+./build_dmg.sh
+```
+
+В `build/` появятся DMG, архив соответствующих исходников FFmpeg с рецептами сборки Homebrew и `SHA256SUMS.txt`. Сборка проверяет подпись, переносимость библиотек и сжатие MP4/MKV/AVI/WebM без Homebrew в `PATH`.
+
+Для быстрой разработки без встраивания FFmpeg: `BUNDLE_FFMPEG=0 ./build_app.sh`. В этом режиме приложение использует FFmpeg из `/opt/homebrew/bin/` или `/usr/local/bin/`.
+
+### Подпись и заверение Apple
+
+Для выпуска без ручного исключения Gatekeeper нужен установленный сертификат **Developer ID Application** с закрытым ключом и доступ к Apple Developer Program.
+
+Сохраните данные нотариализации в локальной «Связке ключей» командой `xcrun notarytool store-credentials zhmi-notary`, затем соберите:
+
+```bash
+CODE_SIGN_IDENTITY="Developer ID Application: Ваше имя (TEAMID)" \
+NOTARY_KEYCHAIN_PROFILE="zhmi-notary" \
+./build_dmg.sh
+```
+
+При наличии Developer ID сборка по умолчанию заверяет и приложение, и DMG через `notarytool`, прикрепляет к обоим билет Apple и проверяет Gatekeeper. Ошибка заверения останавливает выпуск. Без сертификата создаётся сборка с локальной подписью и явным предупреждением о ручном первом запуске.
+
+### Публикация на GitHub
+
+Готовый workflow автоматической сборки находится в [`scripts/github-build-workflow.yml`](scripts/github-build-workflow.yml). Для его активации скопируйте его в `.github/workflows/build.yml` через GitHub или подключение с правом изменения workflows. Он собирает DMG при изменениях в `main` и в pull request, а при отправке тега `v<версия>` создаёт GitHub Release с DMG, исходниками FFmpeg и контрольными суммами. Версия тега должна совпадать с `APP_VERSION` в `build_app.sh`; перед новым релизом также увеличьте `APP_BUILD`.
+
+Без автоматизации готовую сборку можно опубликовать через GitHub CLI после отправки соответствующего тега:
+
+```bash
+GH_REPO=mikenimoff/zhmi bash scripts/publish_release.sh v1.8
+```
+
+Для автоматической подписи добавьте в **Settings → Secrets and variables → Actions** все шесть секретов:
+
+| Секрет | Содержимое |
+| --- | --- |
+| `APPLE_CERTIFICATE_P12_BASE64` | Сертификат Developer ID с закрытым ключом, экспортированный в `.p12` и закодированный Base64 |
+| `APPLE_CERTIFICATE_PASSWORD` | Пароль `.p12` |
+| `APPLE_SIGNING_IDENTITY` | Полное имя `Developer ID Application: … (TEAMID)` |
+| `APPLE_ID` | Apple Account владельца |
+| `APPLE_TEAM_ID` | Team ID |
+| `APPLE_APP_SPECIFIC_PASSWORD` | Пароль приложения для `notarytool` |
+
+Секреты вводятся в GitHub, не в исходники. При отсутствии всех секретов CI выпускает сборку с локальной подписью; при неполном наборе останавливается с ошибкой. Ключ импортируется во временную связку только на время сборки.
 
 ### Запасной веб-интерфейс
 
@@ -67,8 +122,10 @@ http://127.0.0.1:8766/
 - остановка процесса;
 - автоостановка с ошибкой, если `ffmpeg` перестал отдавать прогресс.
 
-Приложение ожидает `ffmpeg` и `ffprobe` в `/opt/homebrew/bin/`.
+Готовый DMG содержит FFmpeg. Запасной веб-интерфейс использует отдельно установленный системный FFmpeg.
 
 ## Лицензия
 
 Исходный код распространяется бесплатно по лицензии [MIT](LICENSE).
+
+Готовое приложение запускает FFmpeg отдельным процессом. Встроенная сборка FFmpeg распространяется по GPL-3.0-or-later; её библиотеки сохраняют собственные лицензии. Тексты лицензий находятся в `Жми.app/Contents/Resources/ThirdPartyLicenses`, а соответствующие исходники, рецепты сборки и описание переноса библиотек публикуются в каждом GitHub Release рядом с DMG.

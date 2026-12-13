@@ -1,0 +1,107 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v[0-9]*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: brew install ffmpeg
+      - name: Configure optional Developer ID signing
+        shell: bash
+        env:
+          CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$CERTIFICATE$CERTIFICATE_PASSWORD$IDENTITY$APPLE_ID$APPLE_TEAM_ID$APPLE_APP_SPECIFIC_PASSWORD" ]]; then
+            echo 'NOTARIZE=0' >> "$GITHUB_ENV"
+            echo 'Building with an ad-hoc signature; Gatekeeper will require a manual exception.'
+            exit 0
+          fi
+          for variable in CERTIFICATE CERTIFICATE_PASSWORD IDENTITY APPLE_ID APPLE_TEAM_ID APPLE_APP_SPECIFIC_PASSWORD; do
+            if [[ -z "${!variable}" ]]; then
+              echo "Missing signing setting: $variable" >&2
+              exit 1
+            fi
+          done
+          certificate_path="$RUNNER_TEMP/zhmi-signing.p12"
+          keychain_path="$RUNNER_TEMP/zhmi-signing.keychain-db"
+          keychain_password=$(openssl rand -hex 32)
+          echo "::add-mask::$keychain_password"
+          printf '%s' "$CERTIFICATE" | base64 --decode > "$certificate_path"
+          security create-keychain -p "$keychain_password" "$keychain_path"
+          security set-keychain-settings -lut 3600 "$keychain_path"
+          security unlock-keychain -p "$keychain_password" "$keychain_path"
+          security import "$certificate_path" -P "$CERTIFICATE_PASSWORD" -k "$keychain_path" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain_path"
+          security list-keychains -d user -s "$keychain_path" "$HOME/Library/Keychains/login.keychain-db"
+          echo "CODE_SIGN_KEYCHAIN=$keychain_path" >> "$GITHUB_ENV"
+          echo 'NOTARIZE=1' >> "$GITHUB_ENV"
+          rm "$certificate_path"
+      - name: Build, verify and package DMG
+        env:
+          CODE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: ./build_dmg.sh
+      - name: Verify release version
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          version=$(plutil -extract CFBundleShortVersionString raw -o - 'build/Жми.app/Contents/Info.plist')
+          test "$RELEASE_TAG" = "v$version"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zhmi-macOS-arm64
+          if-no-files-found: error
+          path: |
+            build/zhmi-*-macOS-arm64.dmg
+            build/zhmi-*-ffmpeg-sources.tar.gz
+            build/SHA256SUMS.txt
+            build/signing-status.txt
+      - name: Remove temporary signing keychain
+        if: always()
+        shell: bash
+        run: |
+          if [[ -f "$RUNNER_TEMP/zhmi-signing.keychain-db" ]]; then
+            security delete-keychain "$RUNNER_TEMP/zhmi-signing.keychain-db"
+          fi
+          rm -f "$RUNNER_TEMP/zhmi-signing.p12"
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: macos
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: zhmi-macOS-arm64
+          path: build
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: bash scripts/publish_release.sh "$RELEASE_TAG"

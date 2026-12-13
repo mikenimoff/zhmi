@@ -2,6 +2,14 @@ import AppKit
 import SwiftUI
 import UserNotifications
 
+private func mediaToolPath(_ name: String) -> String {
+    let bundled = Bundle.main.bundleURL
+        .appendingPathComponent("Contents/Helpers")
+        .appendingPathComponent(name).path
+    return [bundled, "/opt/homebrew/bin/\(name)", "/usr/local/bin/\(name)"]
+        .first(where: { FileManager.default.isExecutableFile(atPath: $0) }) ?? bundled
+}
+
 enum Resolution: String, CaseIterable, Identifiable {
     case original
     case qhd
@@ -387,8 +395,8 @@ final class CompressorModel: ObservableObject {
     @Published var overallProgress = 0.0
     @Published var log: [LogLine] = [LogLine(text: "Выберите папки и нажмите «Начать сжатие».")]
 
-    private let ffmpegPath = "/opt/homebrew/bin/ffmpeg"
-    private let ffprobePath = "/opt/homebrew/bin/ffprobe"
+    private let ffmpegPath = mediaToolPath("ffmpeg")
+    private let ffprobePath = mediaToolPath("ffprobe")
     private let stallTimeout: TimeInterval = 120
     private var activeProcess: Process?
     private var stopRequested = false
@@ -503,9 +511,9 @@ final class CompressorModel: ObservableObject {
         }
 
         if plan.items.contains(where: { $0.kind == .compress }),
-           (!FileManager.default.fileExists(atPath: ffmpegPath) ||
-            !FileManager.default.fileExists(atPath: ffprobePath)) {
-            append("ffmpeg или ffprobe не найдены. Ожидаемый путь: /opt/homebrew/bin/")
+           (!FileManager.default.isExecutableFile(atPath: ffmpegPath) ||
+            !FileManager.default.isExecutableFile(atPath: ffprobePath)) {
+            append("В приложении отсутствуют ffmpeg или ffprobe. Переустановите «Жми» из DMG.")
             return
         }
 
@@ -1447,6 +1455,8 @@ final class UpdateChecker: ObservableObject {
 
                 releaseURL = release.htmlURL
                 downloadURL = release.assets.first(where: {
+                    $0.name.hasSuffix("macOS-arm64.dmg")
+                })?.browserDownloadURL ?? release.assets.first(where: {
                     $0.name.hasSuffix("macOS-arm64.zip")
                 })?.browserDownloadURL
                 isChecking = false
